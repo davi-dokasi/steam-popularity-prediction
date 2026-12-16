@@ -1,185 +1,193 @@
-# Análise Preditiva da Popularidade de Jogos na Steam Utilizando Redes Neurais
+# Um modelo de barreira com rede neural para prever a popularidade de jogos na Steam
 
-Pipeline de coleta, limpeza, análise exploratória e modelagem por trás do meu TCC do Bacharelado em
-Estatística (UFRGS): prever a popularidade de jogos na Steam a partir de características do próprio
-jogo (gênero, preço, plataformas, categorias, texto da descrição), usando `reviews_total` como proxy
-de popularidade.
+Este é o repositório do meu Trabalho de Conclusão de Curso do Bacharelado em Estatística da UFRGS.
+Aqui está todo o caminho do trabalho: a coleta dos dados na API da Steam, a limpeza, a análise
+exploratória, os modelos estatísticos clássicos e a rede neural que propus no final.
 
-**Discente:** Davi Augusto Farinela da Silva
+**Autor:** Davi Augusto Farinela da Silva
 **Orientador:** Prof. Dr. João Henrique Ferreira Flores
 
-## Status
+## A pergunta
 
-Coleta, limpeza e análise exploratória estão fechadas (`steam-eda-v2.ipynb`). A modelagem está em
-andamento em `steam-modelagem-v2.ipynb`: já rodei o modelo de barreira para tratar os jogos sem
-avaliação, construí as variáveis de exposição e de histórico da desenvolvedora, e comparei GLM
-Poisson com Binomial Negativa. A rede neural em si — uma TextCNN sobre as descrições dos jogos — é a
-próxima etapa e ainda não foi construída.
+A maioria dos jogos lançados na Steam passa quase despercebida. A loja não divulga vendas nem
+número de jogadores, então usei o total de avaliações de usuários como medida de popularidade. É o
+dado público mais próximo do tamanho do público de um jogo.
 
-O texto do TCC ainda descreve a versão antiga da coleta (V1); reescrever a metodologia para a V2
-está pendente (ver [Coleta V1 vs. V2](#coleta-v1-vs-v2)).
+Essa contagem tem duas características que guiaram o trabalho inteiro. Um em cada cinco jogos não
+tem nenhuma avaliação, e a cauda à direita é enorme: metade dos jogos tem menos de 10 avaliações,
+enquanto alguns passam de um milhão. Um modelo para esse dado precisa tratar bem o zero e
+precisa admitir uma variância muito maior que a média.
 
-## A base
+## O que eu propus
+
+A proposta é a **NB-HNN** (*Negative Binomial Hurdle Neural Network*), uma rede neural de barreira
+com distribuição Binomial Negativa. A rede recebe as 56 variáveis da página do jogo na loja e tem
+dois neurônios de saída:
+
+- o primeiro dá `π`, a probabilidade de o jogo receber pelo menos uma avaliação;
+- o segundo dá `μ`, a média de uma Binomial Negativa truncada em zero, que descreve quantas
+  avaliações o jogo recebe quando recebe alguma.
+
+A dispersão da Binomial Negativa é um parâmetro único, treinado junto com os pesos. A perda é a
+log-verossimilhança negativa (NLL) do modelo de barreira, a mesma que se maximiza num GLM.
+
+A rede entrega uma distribuição inteira para cada jogo, e não só um número. Dessa distribuição eu
+tiro a previsão pela mediana, que já sai como um inteiro e dá zero exato quando
+`P(Y = 0) ≥ 0,5`, e também a probabilidade de passar de 1.000 ou de 10.000 avaliações.
+
+O modelo de barreira clássico (regressão logística para o zero e Binomial Negativa truncada para os
+positivos) é a mesma rede sem as camadas ocultas. Isso me permitiu separar quanto do ganho vem da
+estrutura de barreira e quanto vem das camadas ocultas.
+
+## Os dados
 
 | | |
 |---|---|
-| Apps coletados | 171.769 (99,998% `type == "game"`) |
-| Jogos na base curada | 118.596 |
-| Data da coleta | 10/08/2026 |
-| Jogos com zero avaliação | 20,6% |
-| `reviews_total` ausente | 0,3% (falhas de requisição) |
+| Aplicativos coletados | 171.769 (99,998% do tipo `game`) |
+| Jogos lançados, depois da limpeza | 118.596 |
+| Data de referência da coleta | 10/08/2026 |
+| Jogos com pelo menos 12 meses de loja (coorte modelada) | 101.112 |
+| Variáveis de entrada | 56 (16 contínuas e 40 binárias) |
 
-A diferença entre coletado e curado são, quase inteiramente, **jogos ainda não lançados**: dos 53.173
-descartados, 52.802 (99,3%) estão marcados como `coming_soon`. Só 371 jogos já lançados se perdem,
-por data ausente ou por não ter bloco de preço.
+A coleta usa dois endpoints da Steam: o `appdetails`, com os metadados da página do jogo, e o
+`appreviews`, com o total de avaliações. A primeira versão da coleta lia o total de avaliações de
+um campo do `appdetails` que a Steam omite abaixo de um limiar não documentado, e isso deixava 86,7%
+dos jogos sem o dado. Na segunda versão passei a consultar o `appreviews`, que devolve o total para
+qualquer jogo, inclusive o zero, e o dado faltante caiu para 0,3%.
+
+Depois rodei uma consulta complementar no `IStoreBrowseService/GetItems` para recuperar a data em
+que cada jogo entrou na loja. Quando um jogo sai do Acesso Antecipado, a Steam troca a data de
+lançamento pela da versão 1.0. Sem essa correção, um jogo à venda desde 2015 apareceria como lançado
+em 2024.
+
+**A partição é temporal**, pela data efetiva de lançamento:
+
+| Conjunto | Período | Jogos | Sem avaliação |
+|---|---|---|---|
+| Ajuste | até 08/2023 | 66.474 | 14,8% |
+| Validação | 08/2023 a 08/2024 | 15.402 | 24,8% |
+| Teste | 08/2024 a 08/2025 | 19.236 | 26,4% |
+
+Escolhi a partição temporal porque o uso real do modelo é prever jogos que ainda vão sair. Num
+sorteio aleatório, jogos de 2025 ajudariam a prever jogos de 2019. Toda escolha de configuração foi
+feita na validação, e o teste só foi usado no fim.
+
+## Resultados principais
+
+Desempenho no conjunto de teste (19.236 jogos). MAE e R² estão na escala `log(1 + y)`. Para as redes,
+os valores são a média de três sementes.
+
+| Modelo | NLL | MAE | R² | AUC | Precisão no zero |
+|---|---|---|---|---|---|
+| GLM Binomial Negativa | 4,376 | 1,101 | 0,456 | 0,832 | 72,0% |
+| Modelo de barreira clássico | 4,057 | 1,043 | 0,470 | 0,884 | 80,3% |
+| **NB-HNN (128-64)** | **3,773** | 1,026 | 0,539 | 0,890 | 90,8% |
+| NB-HNN (64-32-32-16) | 3,768 | 1,018 | 0,547 | 0,888 | 89,0% |
+| *Gradient boosting* (previsão contínua) | | 0,970 | 0,608 | 0,891 | |
+| Barreira com *gradient boosting* (previsão contínua) | | 0,957 | 0,614 | 0,893 | |
+
+O que eu tiro disso:
+
+1. **A rede supera os dois modelos clássicos com folga.** A NLL cai de 4,376 no GLM e 4,057 na
+   barreira clássica para 3,773. Em média geométrica, a rede dá aos valores observados cerca de 1,8
+   vez a probabilidade que o GLM dá.
+2. **O ganho se divide quase meio a meio.** Do ganho total de 0,603 na NLL, cerca de 53% vem da
+   barreira e 47% das camadas ocultas, e os dois passos ficam acima de quatro erros-padrão
+   (agrupados por desenvolvedora). A barreira resolve a maior parte do zero; as camadas ocultas
+   melhoram principalmente quantas avaliações recebe um jogo que tem alguma.
+3. **Mais camadas não ajudaram.** A rede de 64, 32, 32 e 16 neurônios empata com a de 128 e 64 usando
+   menos da metade dos parâmetros. Com 56 entradas, o limite parece estar na informação das
+   variáveis, e não no tamanho da rede.
+4. **A distribuição é útil por si só.** Quando a rede prevê zero, acerta cerca de 91% das vezes. Os
+   106 jogos do teste que passaram de 10.000 avaliações recebiam, em média, 28% de probabilidade de
+   passar desse patamar, contra menos de 0,5% dos demais.
+5. **Na previsão pontual, o *gradient boosting* continua melhor.** A contribuição da rede está em
+   entregar a distribuição de cada jogo, coisa que o *boosting* não faz.
+
+Também testei a robustez ao histórico da desenvolvedora, que usa avaliações contadas na data da
+coleta. Congelando esse histórico na data de corte, o R² das redes cai cerca de 0,01. Tirando a
+variável, cai entre 0,034 e 0,044. Em nenhum dos dois casos a ordem entre os modelos muda.
 
 ## Estrutura do repositório
 
 ```
 .
-├── scripts/                        # Todos os scripts do pipeline, num nível só
-│   ├── api-atomica.py              # Coletor V1 (appdetails só) — referência histórica, não usar
-│   ├── api-atomica-v2.py           # Coletor V2 (appdetails + appreviews) — versão em uso
-│   ├── api-atomica-v3.py           # Coletor V3 (+ tags de jogador via SteamSpy)
-│   ├── api-atomica-v4.py           # Coletor V4 (Linux/ProtonDB) — pronto, ainda não rodado
-│   ├── steam-analise-v2.py         # Limpeza: pickle V2 -> CSV curado
-│   ├── steam-analise.py            # Limpeza: pickle V1 -> CSV (referência histórica)
-│   └── steam-features-modelagem.py # Features extras do checkpoint + textos das descrições
+├── steam-pickle-csv.ipynb        1. Limpeza: do pickle bruto da coleta para o CSV
+├── steam-eda-v2.ipynb            2. Análise exploratória
+├── steam-modelagem-v2.ipynb      3. Primeiros modelos: preço, exposição, barreira, Poisson x Binomial Negativa
+├── steam-redes-neurais-v4.ipynb  4. Redes neurais de barreira e comparação final (resultados do TCC)
+├── steam-softplus-hurdle.ipynb   5. Complemento: função do neurônio da média e o corte do zero
 │
-├── steam-pickle-csv.ipynb   # Versão documentada da limpeza V2
-├── steam-eda-v2.ipynb       # Análise exploratória
-├── steam-modelagem-v2.ipynb # Modelagem: barreira, exposição, GLM Poisson vs Binomial Negativa
+├── scripts/
+│   ├── api-atomica-v2.py           Coleta principal (appdetails + appreviews)
+│   ├── api-atomica-v5.py           Datas de entrada na loja (correção do Acesso Antecipado)
+│   ├── steam-analise-v2.py         Limpeza: pickle -> CSV (versão em script do notebook 1)
+│   ├── steam-features-modelagem.py Variáveis extras do checkpoint e textos das descrições
+│   ├── api-atomica-v3.py           Tags de jogador pelo SteamSpy (não entrou no modelo final)
+│   ├── api-atomica-v4.py           Compatibilidade com Linux pelo ProtonDB (não chegou a rodar)
+│   ├── api-atomica.py              Coleta V1, só como registro
+│   └── steam-analise.py            Limpeza da V1, só como registro
 │
-├── legado/                 # Scripts originais do orientador — referência, não mexer
-├── archive/                # Notebooks de EDA superados, mantidos só por histórico
-├── requirements.txt
+├── data/
+│   └── redes-busca-hiperparametros.csv  Resultado da busca de hiperparâmetros das redes
 │
-├── docs/                    # (gitignored) PDF do TCC e material de leitura
-├── checkpoints/             # (gitignored) pickles brutos da coleta V1
-├── checkpoints_v2/          # (gitignored) pickles brutos da coleta V2 — ≈2,2 GB
-├── checkpoints_v3/          # (gitignored) tags de jogador do SteamSpy
-├── checkpoints_v4/          # (gitignored) dados do ProtonDB, se/quando rodar
-└── data/                    # (gitignored) CSVs curados: steam-dados-v2.csv, steam-jogos-v2.csv,
-                             # steam-features-v2.csv e steam-textos-v2.csv (descrições, ≈275 MB)
+├── archive/          Versões antigas dos notebooks, guardadas como histórico
+├── legado/           Scripts originais de coleta que recebi do orientador
+└── requirements.txt
 ```
 
-**Sobre os caminhos.** Todo script em `scripts/` se ancora do mesmo jeito —
-`BASE_DIR = Path(__file__).resolve().parent.parent`, que cai na raiz do repositório — então funciona
-independente de onde você chamar. A regra é uma só justamente porque a versão anterior (scripts
-espalhados entre a raiz e uma pasta `eda/`) já produziu três bugs de caminho silenciosos. Script novo
-vai em `scripts/`, com essa mesma âncora; se algum dia virar subpasta, a profundidade da âncora muda
-junto.
+O que não está no Git: os checkpoints da coleta (`checkpoints*/`, mais de 2 GB em pickle) e os CSVs
+gerados em `data/`. Os dois são grandes e são regenerados pelo próprio pipeline. O único arquivo de
+`data/` que versionei é o resultado da busca de hiperparâmetros, que é pequeno e evita ter que
+refazer a busca para reproduzir o notebook das redes.
 
-Os notebooks ficam na raiz de propósito: o working directory do Jupyter acompanha a localização do
-próprio notebook, e eles leem `data/...` e `checkpoints_v2/...` assumindo que rodam a partir da raiz.
+Os notebooks ficam na raiz de propósito. Eles leem `data/...` e `checkpoints_v2/...` a partir da raiz
+do repositório, e o Jupyter usa a pasta do notebook como diretório de trabalho. Os scripts em
+`scripts/` encontram a raiz sozinhos (`Path(__file__).resolve().parent.parent`), então podem ser
+chamados de qualquer lugar.
 
-`checkpoints*/` e `data/` não vão pro Git: são grandes (a coleta V2 sozinha passa de 2 GB em pickle)
-e 100% regeneráveis rodando o pipeline. Isso quer dizer que quem clonar o repositório precisa rodar
-a coleta e a limpeza antes de ter os CSVs pra abrir os notebooks.
+## Como reproduzir
 
-## Ambiente
-
-Python 3.14, sem virtualenv (pacotes instalados globalmente). Para instalar as dependências:
+Usei Python 3.14. Para instalar as dependências:
 
 ```
 python -m pip install -r requirements.txt
 ```
 
-O coletor V2 precisa de uma chave da Steam Web API na variável de ambiente `STEAM_API_KEY` (usada só
-para listar os app IDs via `IStoreService/GetAppList`) — sem ela, o script recusa a rodar em vez de
-usar uma chave hardcoded.
+O coletor principal precisa de uma chave da Steam Web API na variável de ambiente `STEAM_API_KEY`,
+usada só para listar os app IDs. Sem ela o script não roda. A chave não fica no código.
 
-## Rodando o pipeline
-
-Cada etapa é um script ou notebook independente, executado manualmente e em ordem:
+As etapas rodam em ordem, uma de cada vez:
 
 ```
-python scripts/api-atomica-v2.py          # coleta V2 -> checkpoints_v2/ (demorado: horas)
-python scripts/api-atomica-v3.py          # enriquecimento com tags do SteamSpy -> checkpoints_v3/
-python scripts/steam-analise-v2.py        # limpeza: pickle -> CSV -> data/
-jupyter notebook steam-pickle-csv.ipynb   # versão documentada da limpeza
-jupyter notebook steam-eda-v2.ipynb       # análise exploratória
-python scripts/steam-features-modelagem.py # features extras -> data/steam-features-v2.csv + steam-textos-v2.csv
-jupyter notebook steam-modelagem-v2.ipynb # modelagem: barreira + GLM Poisson vs Binomial Negativa
+python scripts/api-atomica-v2.py           # coleta -> checkpoints_v2/ (leva horas)
+python scripts/steam-analise-v2.py         # limpeza -> data/steam-jogos-v2.csv
+python scripts/steam-features-modelagem.py # variáveis extras -> data/steam-features-v2.csv
+python scripts/api-atomica-v5.py           # datas do Acesso Antecipado -> data/steam-early-access-v5.csv
+jupyter notebook steam-eda-v2.ipynb
+jupyter notebook steam-modelagem-v2.ipynb
+jupyter notebook steam-redes-neurais-v4.ipynb
+jupyter notebook steam-softplus-hurdle.ipynb
 ```
 
-Os coletores (`api-atomica*.py`) demoram horas e são seguros de interromper: `CTRL+C` uma vez e
-aguardar a mensagem de confirmação salva um checkpoint atômico; rodar o script de novo retoma de
-onde parou, sem repetir trabalho.
+Os coletores podem ser interrompidos sem perder nada. Basta apertar `CTRL+C` uma vez e esperar a
+mensagem de confirmação: o checkpoint é salvo de forma atômica, e rodar o script de novo retoma de
+onde parou.
 
-`api-atomica.py` (V1) fica só como referência histórica. `api-atomica-v4.py` (ProtonDB) está pronto
-e testado, mas decidi não rodar por enquanto — são ~118 mil consultas, mais de um dia de coleta —
-fica como possível extensão futura, não como parte do pipeline atual.
+A Steam muda o catálogo e as avaliações todos os dias, então uma coleta nova não vai reproduzir os
+números exatos do TCC. O código, a lógica de limpeza e os modelos são os mesmos.
 
-## Onde a modelagem está
+## Limitações que vale conhecer
 
-Tudo abaixo sai de `steam-modelagem-v2.ipynb`.
-
-**Desenho experimental.** Divisão temporal, não aleatória: treino com jogos lançados até 08/2024
-(80.788) e teste entre 08/2024 e 08/2025 (19.682). Sorteio aleatório colocaria jogos de 2025
-prevendo jogos de 2019 e contaminaria a variável de histórico da desenvolvedora. Exijo 12 meses de
-mercado: 86% dos jogos do último mês completo da coleta têm zero avaliação, e isso é censura, não
-ausência de público.
-
-**Modelo de barreira (*hurdle*).** Separa "o jogo recebe alguma avaliação?" de "recebendo, quantas?",
-em vez de descartar os 20,6% de zeros.
-
-| Parte 1 — recebe avaliação? | AUC |
-|---|---|
-| Regressão logística | 0,879 |
-| Gradient boosting | 0,899 |
-
-| Parte 2 — quantas, dado que recebeu | R² |
-|---|---|
-| Ridge | 0,42 |
-| Random Forest | 0,53 |
-| Gradient boosting | 0,56 |
-
-**Poisson vs. Binomial Negativa.** A Poisson com offset de exposição dá Pearson χ²/gl = 36.737 (1,0
-seria equidispersão) e 52 dos 53 coeficientes com p exatamente 0 — superdispersão grosseira. A
-Binomial Negativa (α = 3,7136, estimado por máxima verossimilhança) rejeita a Poisson por teste de
-razão de verossimilhanças, com erros-padrão cerca de 80× maiores; três variáveis que pareciam
-altamente significativas deixam de ser.
-
-**Dois resultados que valem registro.** Ser gratuito é desvantagem nas *duas* etapas do modelo de
-barreira (coeficiente −0,83 e −0,61; mediana condicional de 7 avaliações contra 18 dos pagos) — eu
-esperava sinais opostos e estava errado. E o histórico da desenvolvedora (`dev_log_rev_ant`,
-construído só com lançamentos estritamente anteriores) é a 2ª variável mais importante do modelo: é
-o que consegui usar como proxy do burburinho de streamer e rede social, que não observo.
-
-**Duas perguntas ainda abertas**, que são as que levo pro orientador:
-
-1. *A exposição entra como offset ou como coeficiente livre?* Estimado livremente, o coeficiente de
-   log(exposição) é 0,7062 (IC 95% [0,677; 0,736]), o que rejeita a restrição de offset — a
-   acumulação é sublinear. Só que a versão com offset prevê melhor fora da amostra (R² 0,17 contra
-   0,03).
-2. *`cat_steam_trading_cards` é pós-tratamento.* É a variável mais importante do modelo (0,235), mas
-   a Valve concede cartas a jogos que já são populares, então ela está do lado errado da causalidade.
-
-## Coleta V1 vs. V2
-
-O principal ajuste da etapa de coleta. A versão original (V1) lia `recommendations.total` do endpoint
-`appdetails`, campo que a Steam simplesmente omite abaixo de um limiar de reviews não documentado —
-isso deixava 86,7% de `reviews_total` faltante, e **não** era falta de reviews de verdade, era a API
-não informando o dado. A V2 corrige isso consultando o endpoint `/appreviews` diretamente, que
-devolve um total real para todo app, inclusive `total_reviews: 0` explícito para quem realmente não
-tem nenhuma avaliação. O dado faltante cai pra 0,3%. O detalhamento completo está no início do
-`steam-eda-v2.ipynb`.
-
-`recommendations_total` continua na CSV curada como coluna legada (82,1% ausente), mas não entra como
-variável nem como contagem de referência — serve só como evidência de por que a coleta foi refeita.
-
-## Um problema conhecido: preço
-
-`api-atomica-v2.py` chama `appdetails` sem fixar `cc=BR`, então parte do catálogo voltou precificada
-em outra moeda: 2.008 apps dos 101.072 com bloco de preço (2,0%), espalhados por 26 moedas. A limpeza
-(`steam-analise-v2.py`) divide o valor por 100 e chama de `price_brl` sem olhar
-`price_overview.currency`, então esses viram números errados na CSV — Atomic Heart aparece como
-"R$ 5.490" porque o payload traz Rp 549.000.
-
-Nada se perdeu na coleta (a moeda estava salva no checkpoint o tempo todo) e a correção é offline. A
-seção 2 do `steam-modelagem-v2.ipynb` já corrige e trabalha só com os preços em BRL, e a diferença
-não é cosmética: a correlação entre preço e `log_reviews` sai de 0,02 para 0,19 — o preço deixa de
-ser o pior preditor numérico e passa a estar entre os melhores. O conserto na origem
-(`steam-analise-v2.py` e `steam-pickle-csv.ipynb`) ainda não foi feito, então quem regerar a CSV do
-zero volta a ter a coluna errada.
+- **Avaliação não é venda.** O total de avaliações é uma medida indireta do público, e a propensão a
+  avaliar pode variar entre gêneros e modelos de negócio.
+- **Uma coleta só.** Não observo a trajetória das avaliações ao longo do tempo, e o histórico da
+  desenvolvedora usa avaliações contadas na data da coleta.
+- **O que não está na loja.** Divulgação, criadores de conteúdo e boca a boca não aparecem nos dados
+  e devem explicar boa parte dos sucessos virais.
+- **Preço em outra moeda.** A coleta não fixou o país da consulta, e cerca de 2 mil jogos pagos
+  voltaram com preço em outra moeda. Nos modelos, esses jogos recebem a mediana do preço do ajuste e
+  uma indicadora de preço faltante. O script de limpeza ainda grava esses valores sem converter, e a
+  correção é feita nos notebooks de modelagem.
+- **Busca pequena.** A configuração da rede veio de uma busca de 10 entre 192 configurações, avaliada
+  numa única partição temporal com três sementes.

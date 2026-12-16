@@ -1,12 +1,13 @@
 pandas
 numpy
+scipy
 requests
 matplotlib
 seaborn
 jupyter
 ipykernel
 
-# Fase de modelagem
+# Modelagem
 scikit-learn
-statsmodels    # GLM Poisson/Binomial Negativa (steam-modelagem-v2.ipynb)
-torch          # ainda não usado — reservado para o TextCNN
+statsmodels    # GLM Poisson e Binomial Negativa, barreira clássica
+torch          # redes neurais de barreira (NB-HNN)
