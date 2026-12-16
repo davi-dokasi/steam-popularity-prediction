@@ -1,4 +1,4 @@
-# Data checkpoints (pickle) e datasets exportados — grandes, regenerados pelo pipeline
+# Checkpoints da coleta (pickle) e CSVs gerados: grandes e regenerados pelo pipeline
 *.p
 *.tmp
 *.csv
@@ -6,7 +6,10 @@ checkpoints/
 checkpoints_v2/
 checkpoints_v3/
 checkpoints_v4/
-data/
+checkpoints_v5/
+data/*
+# exceção: o resultado da busca de hiperparâmetros das redes, pequeno e lido pelo notebook das redes
+!data/redes-busca-hiperparametros.csv
 
 # Jupyter
 .ipynb_checkpoints/
@@ -21,7 +24,7 @@ __pycache__/
 venv/
 env/
 
-# Notas e configs locais de ferramentas de desenvolvimento — não é pra compartilhar
+# Notas e configurações locais de ferramentas
 .claude/
 CLAUDE.md
 
@@ -34,6 +37,8 @@ CLAUDE.md
 Thumbs.db
 desktop.ini
 
-# Documentos: o PDF do TCC, o TCC anterior usado como referência (não é meu para redistribuir)
-# e o guia de estudo — material de leitura, não faz parte do pipeline
+# Documentos de leitura (o TCC anterior usado como referência não é meu para redistribuir)
 docs/
+
+# Texto do TCC, artigo e apresentação (LaTeX e PDFs ficam fora do repositório)
+tcc/
